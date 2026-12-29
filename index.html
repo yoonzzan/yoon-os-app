@@ -569,22 +569,41 @@ async function putGraphCommand(entry, graphCurrent){
   return payload;
 }
 
-/* 프로젝트 목록은 저장소 폴더 이름에서 그대로 가져옵니다.
-   손으로 입력하면 오타가 나고, 프로젝트를 추가할 때마다 앱 설정을 고쳐야 합니다. */
+/* 프로젝트 목록은 저장소의 projects.json(경험 온톨로지에서 생성)에서 가져옵니다.
+   고르는 칸에는 진행 중(🚀·🔨)인 작업만 이름으로 보이고, 저장할 때는 이름이 바뀌어도
+   그대로인 id 를 보냅니다. */
+const ACTIVE_PROJECT = ['🚀','🔨'];
+function projectChoices(list){
+  if(!list || list.schema_version !== 1 || !Array.isArray(list.projects)) throw new Error('invalid project list');
+  const pick = zones => list.projects
+    .filter(p => zones.includes(p.zone) && ACTIVE_PROJECT.includes(p.status))
+    .map(p => ({ id:p.id, title:p.title }))
+    .sort((a, b) => a.title.localeCompare(b.title, 'ko'));
+  return { work:pick(['work']), side:pick(['side','daily']) };
+}
 async function loadProjects(force){
   const c = ls.get(LS.p, null);
-  if(!force && c && Date.now() - c.at < 7*864e5){
+  /* v:2 가 아닌 캐시는 폴더 이름 목록이다. 새 목록을 못 받을 때만 쓴다. */
+  if(!force && c && c.v === 2 && Date.now() - c.at < 7*864e5){
     cfg.work = c.work; cfg.side = c.side; return;
   }
   try{
-    const [w, s] = await Promise.all([
-      gh('10-projects/11-work-projects'),
-      gh('10-projects/12-side-projects'),
-    ]);
-    const dirs = a => (Array.isArray(a) ? a : []).filter(x => x.type==='dir')
-                                                 .map(x => x.name).sort();
-    cfg.work = dirs(w); cfg.side = dirs(s);
-    ls.set(LS.p, { work:cfg.work, side:cfg.side, at:Date.now() });
+    let found, v = 2;
+    try{ found = projectChoices(JSON.parse(b64decode((await gh('projects.json')).content))); }
+    catch(e){
+      if(e.message !== 'GitHub 404') throw e;
+      /* 저장소에 아직 목록 파일이 없으면 폴더 이름을 쓴다. 다음에 열 때 목록을 다시 찾는다. */
+      const [w, s] = await Promise.all([
+        gh('10-projects/11-work-projects'),
+        gh('10-projects/12-side-projects'),
+      ]);
+      const dirs = a => (Array.isArray(a) ? a : []).filter(x => x.type==='dir')
+                          .map(x => ({ id:x.name, title:x.name }))
+                          .sort((a, b) => a.title.localeCompare(b.title));
+      found = { work:dirs(w), side:dirs(s) }; v = 1;
+    }
+    cfg.work = found.work; cfg.side = found.side;
+    ls.set(LS.p, { v, work:cfg.work, side:cfg.side, at:Date.now() });
     if(st.type==='work' || st.type==='side') syncFields();
   }catch(e){
     if(c){ cfg.work = c.work; cfg.side = c.side; }     // 오프라인이면 캐시 사용
@@ -1163,7 +1182,7 @@ function fieldHtml(prefix, [key, label, kind]){
     const list = (st.type==='work' ? cfg.work : cfg.side) || [];
     return `<label class="f" for="${id}">${esc(label)}</label>
             <select id="${id}" data-k="${key}">${
-              list.length ? list.map(p=>`<option>${esc(p)}</option>`).join('')
+              list.length ? list.map(p=>`<option value="${esc(p.id || p)}">${esc(p.title || p)}</option>`).join('')
                           : '<option value="">불러오는 중…</option>'}</select>`;
   }
   if(kind.startsWith('sel:'))
