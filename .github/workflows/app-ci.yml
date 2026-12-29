@@ -25,3 +25,4 @@ jobs:
       # skip 되고 나머지 단언은 그대로 돈다.
       - run: node --test tests/enrichment-view.mjs
       - run: node --test tests/capture-collections.mjs
+      - run: node --test tests/project-list.mjs
