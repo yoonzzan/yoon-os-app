@@ -570,25 +570,25 @@ async function putGraphCommand(entry, graphCurrent){
 }
 
 /* 프로젝트 목록은 저장소의 projects.json(경험 온톨로지에서 생성)에서 가져옵니다.
-   고르는 칸에는 진행 중(🚀·🔨)인 작업만 이름으로 보이고, 저장할 때는 이름이 바뀌어도
-   그대로인 id 를 보냅니다. */
-const ACTIVE_PROJECT = ['🚀','🔨'];
+   고르는 칸에는 진행 중(🚀·🔨)인 작업이 먼저, 끝났거나 쓰이는(🔁·✅·🧪) 작업이 그 아래
+   '끝난 작업' 묶음으로 보입니다. 멈췄거나 시작만 한(📦·🌱) 작업은 빠지고, 온톨로지의
+   상태를 바꾸면 다시 나옵니다. 저장할 때는 이름이 바뀌어도 그대로인 id 를 보냅니다. */
+const ACTIVE_PROJECT = ['🚀','🔨'], DONE_PROJECT = ['🔁','✅','🧪'];
 function projectChoices(list){
   if(!list || list.schema_version !== 1 || !Array.isArray(list.projects)) throw new Error('invalid project list');
   const pick = zones => list.projects
-    .filter(p => zones.includes(p.zone) && ACTIVE_PROJECT.includes(p.status))
-    .map(p => ({ id:p.id, title:p.title }))
-    .sort((a, b) => a.title.localeCompare(b.title, 'ko'));
+    .filter(p => zones.includes(p.zone) && [...ACTIVE_PROJECT, ...DONE_PROJECT].includes(p.status))
+    .map(p => ({ id:p.id, title:p.title, done:DONE_PROJECT.includes(p.status) }))
+    .sort((a, b) => a.done - b.done || a.title.localeCompare(b.title, 'ko'));
   return { work:pick(['work']), side:pick(['side','daily']) };
 }
 async function loadProjects(force){
   const c = ls.get(LS.p, null);
-  /* v:2 가 아닌 캐시는 폴더 이름 목록이다. 새 목록을 못 받을 때만 쓴다. */
-  if(!force && c && c.v === 2 && Date.now() - c.at < 7*864e5){
-    cfg.work = c.work; cfg.side = c.side; return;
-  }
+  /* v:3 이 아닌 캐시는 폴더 이름이나 진행 중인 작업만 있는 옛 목록이다. 새 목록을 못 받을 때만 쓴다. */
+  if(c){ cfg.work = c.work; cfg.side = c.side; }       // 새로 받는 동안과 오프라인일 때 쓴다
+  if(!force && c && c.v === 3 && Date.now() - c.at < 36e5) return;
   try{
-    let found, v = 2;
+    let found, v = 3;
     try{ found = projectChoices(JSON.parse(b64decode((await gh('projects.json')).content))); }
     catch(e){
       if(e.message !== 'GitHub 404') throw e;
@@ -602,12 +602,12 @@ async function loadProjects(force){
                           .sort((a, b) => a.title.localeCompare(b.title));
       found = { work:dirs(w), side:dirs(s) }; v = 1;
     }
+    const changed = JSON.stringify([cfg.work, cfg.side]) !== JSON.stringify([found.work, found.side]);
     cfg.work = found.work; cfg.side = found.side;
     ls.set(LS.p, { v, work:cfg.work, side:cfg.side, at:Date.now() });
-    if(st.type==='work' || st.type==='side') syncFields();
-  }catch(e){
-    if(c){ cfg.work = c.work; cfg.side = c.side; }     // 오프라인이면 캐시 사용
-  }
+    /* 바뀐 것이 없으면 다시 그리지 않는다. 고르던 프로젝트가 처음으로 돌아가기 때문이다. */
+    if(changed && (st.type==='work' || st.type==='side')) syncFields();
+  }catch(e){ /* 위에서 채운 캐시를 그대로 쓴다 */ }
 }
 
 /* GitHub API 는 Cache-Control: private, max-age=60 을 준다. 그대로 두면 보기 탭을
@@ -1180,9 +1180,12 @@ function fieldHtml(prefix, [key, label, kind]){
             ${CATS.map(c=>`<option>${c}</option>`).join('')}</select>`;
   if(kind === 'proj'){
     const list = (st.type==='work' ? cfg.work : cfg.side) || [];
+    const options = rows => rows.map(p=>`<option value="${esc(p.id || p)}">${esc(p.title || p)}</option>`).join('');
+    const done = list.filter(p => p.done);
     return `<label class="f" for="${id}">${esc(label)}</label>
             <select id="${id}" data-k="${key}">${
-              list.length ? list.map(p=>`<option value="${esc(p.id || p)}">${esc(p.title || p)}</option>`).join('')
+              list.length ? options(list.filter(p => !p.done))
+                            + (done.length ? `<optgroup label="끝난 작업">${options(done)}</optgroup>` : '')
                           : '<option value="">불러오는 중…</option>'}</select>`;
   }
   if(kind.startsWith('sel:'))
